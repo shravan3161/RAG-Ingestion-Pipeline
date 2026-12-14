@@ -6,6 +6,7 @@ import argparse
 import json
 import random
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -140,8 +141,9 @@ class IngestionWorker:
         self,
         corpus_dir: Path,
         stop_after: int | None = None,
-        shuffle: bool = False,
-        seed: int = 42,
+        shuffle: bool = True,
+        seed: int | None = None,
+        stop_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Register docs idempotently, recover crashed rows, and ingest pending docs."""
         if stop_after is not None and stop_after < 0:
@@ -154,15 +156,22 @@ class IngestionWorker:
         run_id = self.db.start_run(stop_after=stop_after)
         pending = self.db.get_pending_documents()
         if shuffle:
-            random.Random(seed).shuffle(pending)
+            if seed is not None:
+                random.Random(seed).shuffle(pending)
+            else:
+                random.shuffle(pending)
 
         batch = pending if stop_after is None else pending[:stop_after]
         processed_this_run = 0
         succeeded_this_run = 0
         failed_this_run = 0
         total_retries = 0
+        stopped_by_user = False
 
         for doc in batch:
+            if stop_event is not None and stop_event.is_set():
+                stopped_by_user = True
+                break
             ok, retries = self._process_single(doc)
             processed_this_run += 1
             total_retries += retries
@@ -174,7 +183,7 @@ class IngestionWorker:
         db_counts = self.db.get_status_counts()
         run_status = (
             "stopped_early"
-            if stop_after is not None and db_counts["pending"] > 0 and processed_this_run == stop_after
+            if (stopped_by_user or (stop_after is not None and db_counts["pending"] > 0 and processed_this_run == stop_after))
             else "completed"
         )
         self.db.finish_run(
@@ -214,8 +223,8 @@ def main() -> None:
     parser.add_argument("--corpus-dir", type=Path, default=PROJECT_ROOT / "data" / "corpus")
     parser.add_argument("--db-path", type=Path, default=PROJECT_ROOT / "data" / "pipeline.db")
     parser.add_argument("--stop-after", type=int, default=None, help="Stop after handling N documents")
-    parser.add_argument("--shuffle", action="store_true", help="Shuffle pending document processing order")
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--no-shuffle", action="store_true", help="Disable random document order")
+    parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--max-retries", type=int, default=3)
     parser.add_argument("--backoff", type=float, default=0.05)
     parser.add_argument(
@@ -254,7 +263,7 @@ def main() -> None:
     summary = worker.run(
         corpus_dir=args.corpus_dir,
         stop_after=args.stop_after,
-        shuffle=args.shuffle,
+        shuffle=not args.no_shuffle,
         seed=args.seed,
     )
     print(json.dumps(summary, indent=2))

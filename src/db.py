@@ -341,3 +341,15 @@ class PipelineDB:
                 ORDER BY c.doc_id ASC, c.chunk_index ASC;
                 """
             ).fetchall()
+
+    def list_documents(self) -> list[DocumentRecord]:
+        """Return all registered documents ordered by doc_id."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT doc_id, title, source_path, content_hash, status, attempts, last_error, updated_at
+                FROM documents
+                ORDER BY doc_id ASC;
+                """
+            ).fetchall()
+            return [DocumentRecord(**dict(row)) for row in rows]
