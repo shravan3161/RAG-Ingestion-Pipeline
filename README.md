@@ -8,6 +8,8 @@ Built without heavy orchestration frameworks so every component—SQLite state t
 
 ## Architecture
 
+![RAG Ingestion Pipeline Architecture](assets/architecture.jpg)
+
 ```
   100 Synthetic Docs (DOC-001..DOC-100) + manifest.json
                  │
