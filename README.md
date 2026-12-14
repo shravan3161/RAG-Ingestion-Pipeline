@@ -10,34 +10,6 @@ Built without heavy orchestration frameworks so every component—SQLite state t
 
 ![RAG Ingestion Pipeline Architecture](assets/architecture.jpg)
 
-```
-  100 Synthetic Docs (DOC-001..DOC-100) + manifest.json
-                 │
-                 ▼
-      data/generate_docs.py
-                 │
-                 ▼
-         src/worker.py  ──(--stop-after 60, --shuffle, fault flags)──┐
-                 │                                                    │
-    ┌────────────┴─────────────┐                                      │
-    ▼                          ▼                                      ▼
-src/chunker.py          src/embeddings.py                      src/db.py (SQLite WAL)
-Overlapping chunks      Deterministic 384-d                    - documents (status, hash, attempts, last_error)
-(95 words, 20 overlap)  vectors + exact cache                  - chunks (UNIQUE(doc_id, chunk_index))
-+ context headers       + Transient/Permanent faults           - ingestion_runs audit log
-                                                                      │
-                                                                      │ JOIN WHERE d.status = 'done'
-                                                                      ▼
-                                                              src/retriever.py
-                                                         BM25 + Dense Cosine -> RRF (k=60)
-                                                                      │
-                                                                      ▼
-                                                                src/rag.py
-                                                    Explicit ID + coverage + confidence gates
-                                                     ├─ Supported   -> Cited Answer [DOC-XXX:idx]
-                                                     └─ Unsupported -> Strict Abstention
-```
-
 ### Key Components
 
 | Module | Responsibility |
