@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import random
 import threading
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from data.generate_docs import generate_corpus
 from src.db import PipelineDB
 from src.embeddings import EmbeddingGateway, FaultPolicy
 from src.rag import GroundedRAG
@@ -21,9 +24,23 @@ from src.worker import IngestionWorker
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 CORPUS_DIR = PROJECT_ROOT / "data" / "corpus"
+EVAL_PATH = PROJECT_ROOT / "data" / "eval_set.jsonl"
 DB_PATH = PROJECT_ROOT / "data" / "pipeline.db"
 
-app = FastAPI(title="University RAG Pipeline UI")
+
+def _ensure_corpus_exists() -> None:
+    if not (CORPUS_DIR / "manifest.json").exists():
+        CORPUS_DIR.mkdir(parents=True, exist_ok=True)
+        generate_corpus(CORPUS_DIR, EVAL_PATH, seed=42)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    _ensure_corpus_exists()
+    yield
+
+
+app = FastAPI(title="University RAG Pipeline UI", lifespan=lifespan)
 
 _state_lock = threading.Lock()
 _stop_event = threading.Event()
@@ -42,6 +59,11 @@ class QueryRequest(BaseModel):
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     return HTMLResponse(content=HTML_PAGE)
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
 
 
 def _suggest_solution(error_msg: str) -> str:
@@ -556,6 +578,21 @@ HTML_PAGE = """<!DOCTYPE html>
       runQuery();
     }
 
+    function formatAnswerHtml(answer, abstained) {
+      if (abstained) {
+        return `<div style="margin-top:8px;">${escapeHtml(answer)}</div>`;
+      }
+      const parts = answer.split(/(?<=\[DOC-\d+:\d+\])\s+/).filter(Boolean);
+      const items = parts.map(part => {
+        const cleaned = escapeHtml(part).replace(
+          /\b(Document ID|Category|Course Code|Course Title|Department|Credit Hours|Instructor|Location|Office Hours|Prerequisites|Course Overview|Assessment and Grading Scheme|Policy ID|Policy Title|Issuing Authority|Effective Term|Policy Rule Summary):/g,
+          '<br><strong>$1:</strong>'
+        ).replace(/^<br>/, '');
+        return `<div style="margin-top:8px;padding-left:10px;border-left:2px solid var(--border);">${cleaned}</div>`;
+      }).join('');
+      return `<div style="margin-top:6px;">${items}</div>`;
+    }
+
     async function runQuery() {
       const q = document.getElementById('query-input').value.trim();
       if (!q) return;
@@ -575,7 +612,7 @@ HTML_PAGE = """<!DOCTYPE html>
       const cites = (data.citations || []).map(c =>
         `<div class="chunk-item"><strong>[${c.chunk_id}]</strong> ${escapeHtml(c.title)} <span class="scores">(RRF=${c.rrf_score.toFixed(4)}, BM25=${c.bm25_score.toFixed(2)}, Vec=${c.vector_score.toFixed(3)})</span></div>`
       ).join('');
-      ansBox.innerHTML = `${badge}<div style="margin-top:8px;">${escapeHtml(data.answer)}</div>${cites ? '<div style="margin-top:10px;"><strong>Citations:</strong>' + cites + '</div>' : ''}`;
+      ansBox.innerHTML = `${badge}${formatAnswerHtml(data.answer, data.abstained)}${cites ? '<div style="margin-top:10px;"><strong>Citations:</strong>' + cites + '</div>' : ''}`;
 
       const chunksBox = document.getElementById('chunks-box');
       if (data.retrieved_chunks && data.retrieved_chunks.length > 0) {
@@ -606,4 +643,6 @@ HTML_PAGE = """<!DOCTYPE html>
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    port = int(os.environ.get("PORT", "8000"))
+    host = "0.0.0.0" if "PORT" in os.environ else "127.0.0.1"
+    uvicorn.run(app, host=host, port=port)
