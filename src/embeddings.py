@@ -10,6 +10,7 @@ import numpy as np
 
 EMBEDDING_DIM = 384
 TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-.][a-z0-9]+)*")
+COMPACT_ID_RE = re.compile(r"^([a-z]{2,5})(\d{2,4})$")
 
 EMBED_STOPWORDS = frozenset(
     {
@@ -124,6 +125,9 @@ def tokenize_normalized(text: str, drop_stopwords: bool = False) -> list[str]:
     raw = TOKEN_RE.findall(text.lower())
     out: list[str] = []
     for tok in raw:
+        compact = COMPACT_ID_RE.match(tok)
+        if compact:
+            tok = f"{compact.group(1)}-{compact.group(2)}"
         if drop_stopwords and tok in EMBED_STOPWORDS:
             continue
         stem = light_stem(tok)

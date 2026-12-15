@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from src.retriever import HybridRetriever, RetrievedChunk, tokenize
 
-EXPLICIT_ID_RE = re.compile(r"\b[A-Z]{2,5}-\d{2,4}\b")
+EXPLICIT_ID_RE = re.compile(r"\b([A-Za-z]{2,5})-?(\d{2,4})\b")
 
 STOPWORDS = frozenset(
     {
@@ -125,8 +125,8 @@ class RAGResponse:
 
 
 def extract_explicit_ids(query: str) -> list[str]:
-    """Extract course codes or policy/form IDs such as CS-301, POL-03, BIO-499."""
-    return EXPLICIT_ID_RE.findall(query)
+    """Extract course codes or policy/form IDs such as CS-301, cs201, POL-03, BIO-499."""
+    return [f"{prefix.upper()}-{num}" for prefix, num in EXPLICIT_ID_RE.findall(query)]
 
 
 def extract_content_terms(query: str) -> list[str]:
@@ -252,7 +252,7 @@ class GroundedRAG:
                     [],
                 )
 
-        if top.vector_score < self.min_vector_score:
+        if not explicit_ids and top.vector_score < self.min_vector_score:
             return (
                 False,
                 f"Dense semantic similarity below threshold ({top.vector_score:.2f} < {self.min_vector_score:.2f}).",
@@ -274,16 +274,17 @@ class GroundedRAG:
         content_terms = set(extract_content_terms(query))
         explicit_ids = {eid.lower() for eid in extract_explicit_ids(query)}
 
-        # Keep top supporting chunks from the highest-ranked doc/chunks.
-        selected_chunks = supporting[: self.max_cited_chunks]
+        # Consider top supporting chunks (at least 3) so all sections of a matched doc are eligible.
+        selected_chunks = supporting[: max(self.max_cited_chunks, 3)]
+        non_id_terms = content_terms - explicit_ids
         ranked_statements: list[tuple[float, str, RetrievedChunk]] = []
 
         for chunk in selected_chunks:
             for stmt in _split_evidence_statements(chunk):
                 stmt_tokens = set(tokenize(stmt))
-                overlap_count = sum(1 for t in content_terms if t in stmt_tokens)
-                id_bonus = 2.0 * sum(1 for eid in explicit_ids if eid in stmt.lower())
-                score = overlap_count + id_bonus + (chunk.rrf_score * 10.0)
+                topic_overlap = sum(1 for t in non_id_terms if t in stmt_tokens)
+                id_overlap = sum(1 for eid in explicit_ids if eid in stmt.lower())
+                score = (topic_overlap * 2.0) + (id_overlap * 0.5) + (chunk.rrf_score * 10.0)
                 ranked_statements.append((score, stmt, chunk))
 
         ranked_statements.sort(key=lambda item: item[0], reverse=True)

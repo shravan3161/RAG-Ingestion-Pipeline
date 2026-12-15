@@ -36,7 +36,7 @@ _retriever = HybridRetriever(db=_db, gateway=EmbeddingGateway())
 
 class QueryRequest(BaseModel):
     query: str = Field(..., min_length=1)
-    top_k: int = Field(default=5, ge=1, le=20)
+    top_k: int = Field(default=5, ge=1, le=12)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -162,7 +162,11 @@ def run_ingest() -> dict[str, Any]:
 @app.post("/api/stop")
 def stop_ingest() -> dict[str, Any]:
     _stop_event.set()
-    return {"stopping": True}
+    if _ingest_thread is not None and _ingest_thread.is_alive():
+        _ingest_thread.join(timeout=2.0)
+    with _state_lock:
+        _retriever.refresh()
+    return {"stopping": True, "indexed_chunks": _retriever.chunk_count}
 
 
 @app.post("/api/reset")
@@ -187,6 +191,7 @@ def reset_db() -> dict[str, Any]:
 @app.post("/api/query")
 def run_query(req: QueryRequest) -> dict[str, Any]:
     with _state_lock:
+        _retriever.refresh()
         rag = GroundedRAG(retriever=_retriever, top_k=req.top_k)
         resp = rag.answer(req.query)
 
@@ -346,7 +351,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <body>
   <div class="container">
     <h1>University RAG Ingestion Pipeline</h1>
-    <p class="subtitle">Test resumable SQLite ingestion in random order (stop &amp; resume anytime), fault isolation, and Hybrid BM25 + Vector RRF retrieval.</p>
+    <p class="subtitle">Test resumable SQLite ingestion in random order (stop &amp; resume anytime), retry recovery, and grounded Q&amp;A over indexed university documents.</p>
 
     <div class="grid">
       <!-- Left: Ingestion Panel -->
@@ -363,7 +368,6 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="btns" style="margin-top:12px;">
           <button id="btn-ingest" onclick="runIngest()">Run / Resume Ingestion</button>
           <button id="btn-stop" class="secondary" onclick="stopIngest()" disabled>Stop</button>
-          <button class="secondary" onclick="refreshStatus()">Refresh Status</button>
           <button class="danger" onclick="resetDB()">Reset DB</button>
         </div>
 
@@ -387,7 +391,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <!-- Right: RAG Query Panel -->
       <div class="panel">
         <h2>2. Hybrid RAG Query &amp; Grounding</h2>
-        <label for="query-input">Ask a question (only status='done' docs are searched)</label>
+        <label for="query-input">Ask a question across completed university documents</label>
         <textarea id="query-input" rows="2" placeholder="e.g. What are the prerequisites for CS-301?"></textarea>
 
         <div class="presets">
@@ -400,7 +404,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="row" style="align-items:end;">
           <div>
             <label for="top-k">Top K Chunks</label>
-            <input type="number" id="top-k" min="1" max="20" value="5" />
+            <input type="number" id="top-k" min="1" max="12" value="5" />
           </div>
           <div>
             <button id="btn-query" onclick="runQuery()" style="width:100%;">Search &amp; Answer</button>
