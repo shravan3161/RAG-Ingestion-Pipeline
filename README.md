@@ -24,6 +24,12 @@ Built without heavy orchestration frameworks so every component—SQLite state t
 
 ---
 
+## Demo
+
+Watch the end-to-end pipeline walkthrough in [assets/Demo_Pipeline.mp4](assets/Demo_Pipeline.mp4).
+
+---
+
 ## Setup & Commands
 
 ```bash
